@@ -1,12 +1,21 @@
 name: SmartDNS 48.5 for ImmortalWrt 24.10.6
 on:
   workflow_dispatch:
+    inputs:
+      image:
+        description: Standard Linux x64 runner
+        type: choice
+        required: true
+        default: ubuntu-24.04
+        options:
+          - ubuntu-24.04
+          - ubuntu-22.04
 
 permissions: {}
 
 jobs:
   ipk:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.image == 'ubuntu-22.04' && 'ubuntu-22.04' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     env:
       SDK: immortalwrt-sdk-24.10.6-mediatek-filogic_gcc-13.3.0_musl.Linux-x86_64.tar.zst
