@@ -1,0 +1,89 @@
+name: SmartDNS 48.5 for ImmortalWrt 24.10.6
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ipk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      SDK: immortalwrt-sdk-24.10.6-mediatek-filogic_gcc-13.3.0_musl.Linux-x86_64.tar.zst
+      SDK_SHA256: 8b4340a9b7e8802a7ffa6feb99604a27025cf702baeab052b931f1bfa6a9f638
+      BASE_REV: cf234f8de6d5a7a3fa38fa0f7a936a0d8b15856c
+      PACKAGES_REV: e68589d56f470a5d4a6edf3c1355824d2b818c93
+      SOURCE_SHA256: 6ee3ad6fbf6da63d0fb160dfca649b81c107d93e0658e758495696f0cbaf2216
+      IPK: smartdns_48.5-r1_aarch64_cortex-a53.ipk
+    steps:
+      - name: Fetch and verify the SDK and pinned feeds
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir sdk base packages out
+          fetch() {
+            curl -fsSL --proto '=https' --retry 4 --retry-all-errors --connect-timeout 20 --max-time 300 "$1" -o "$2"
+          }
+          fetch "https://downloads.immortalwrt.org/releases/24.10.6/targets/mediatek/filogic/$SDK" "$SDK"
+          echo "$SDK_SHA256  $SDK" | sha256sum -c -
+          tar --zstd -xf "$SDK" --strip-components=1 -C sdk
+          fetch "https://codeload.github.com/immortalwrt/immortalwrt/tar.gz/$BASE_REV" base.tar.gz
+          fetch "https://codeload.github.com/immortalwrt/packages/tar.gz/$PACKAGES_REV" packages.tar.gz
+          tar -xzf base.tar.gz --strip-components=1 -C base
+          tar -xzf packages.tar.gz --strip-components=1 -C packages
+          test "$(git hash-object packages/net/smartdns/Makefile)" = 3f7f1238644928642832271210c147960fc6cf7d
+          grep -Fx "PKG_HASH:=$SOURCE_SHA256" packages/net/smartdns/Makefile
+          grep -Fx 'PKG_VERSION:=3.0.19' base/package/libs/openssl/Makefile
+          mkdir -p sdk/dl
+          fetch https://codeload.github.com/smartdns/smartdns/tar.gz/Release48.5 sdk/dl/smartdns-48.5.tar.gz
+          echo "$SOURCE_SHA256  sdk/dl/smartdns-48.5.tar.gz" | sha256sum -c -
+          printf 'src-link base %s/base\nsrc-link packages %s/packages\n' "$PWD" "$PWD" > sdk/feeds.conf
+      - name: Configure the standalone server without the Rust dashboard
+        working-directory: sdk
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/feeds update -a
+          ./scripts/feeds install -p packages smartdns
+          printf '%s\n' '# CONFIG_ALL is not set' '# CONFIG_ALL_KMODS is not set' \
+            '# CONFIG_ALL_NONSHARED is not set' 'CONFIG_PACKAGE_smartdns=m' \
+            '# CONFIG_PACKAGE_smartdns-ui is not set' > .config
+          make defconfig
+          grep -Ex 'CONFIG_PACKAGE_smartdns=[my]' .config
+          if grep -Eq '^CONFIG_PACKAGE_smartdns-ui=[my]' .config; then exit 1; fi
+      - name: Cross-compile just the SmartDNS IPK and its build dependencies
+        working-directory: sdk
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" package/feeds/packages/smartdns/compile V=s > ../compile.log 2>&1 || {
+            grep -Ei 'error:|not found|failed|No rule to make' ../compile.log | tail -35 || true
+            tail -80 ../compile.log
+            exit 1
+          }
+          cp "bin/packages/aarch64_cortex-a53/packages/$IPK" ../out/
+      - name: Check metadata and target ELF and include corresponding sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir inspect
+          tar -xzf "out/$IPK" -C inspect
+          tar -xOzf inspect/control.tar.gz ./control | tee metadata
+          grep -Fx 'Package: smartdns' metadata
+          grep -Fx 'Version: 48.5-r1' metadata
+          grep -Fx 'Architecture: aarch64_cortex-a53' metadata
+          grep -Fx 'Depends: libc, libopenssl3' metadata
+          tar -xzf inspect/data.tar.gz -C inspect
+          readelf -h inspect/usr/sbin/smartdns | grep 'Machine:.*AArch64'
+          readelf -l inspect/usr/sbin/smartdns | grep 'ld-musl-aarch64.so.1'
+          cp sdk/dl/smartdns-48.5.tar.gz out/
+          cp packages/net/smartdns/Makefile out/
+          cd out
+          sha256sum "$IPK" smartdns-48.5.tar.gz Makefile | tee SHA256SUMS
+      - name: Upload verified IPK and source
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smartdns-48.5-r1-aarch64_cortex-a53
+          path: out/
+          if-no-files-found: error
+          retention-days: 30
